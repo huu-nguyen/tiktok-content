@@ -359,6 +359,71 @@
       gap: 8px;
     }
 
+    .posted-toggle {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 2px;
+      flex-shrink: 0;
+      padding: 5px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.03);
+      color: var(--text-muted);
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1.2;
+      cursor: pointer;
+      user-select: none;
+      -webkit-user-select: none;
+      transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, padding 0.15s ease;
+    }
+
+    .posted-toggle.checked {
+      padding: 4px 9px 4px 7px;
+      background: var(--success-soft);
+      border-color: rgba(22, 199, 132, 0.38);
+      color: var(--success);
+    }
+
+    .posted-toggle.disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .posted-main {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .posted-checkbox {
+      width: 16px;
+      height: 16px;
+      margin: 0;
+      accent-color: var(--success);
+      cursor: inherit;
+      flex-shrink: 0;
+    }
+
+    .posted-label {
+      white-space: nowrap;
+    }
+
+    .posted-time {
+      font-size: 10.5px;
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+      color: rgba(22, 199, 132, 0.85);
+      white-space: nowrap;
+    }
+
+    .posted-toggle:not(.checked) .posted-label,
+    .posted-toggle:not(.checked) .posted-time,
+    .posted-time:empty {
+      display: none;
+    }
+
     .product-meta {
       min-width: 0;
       flex: 1;
@@ -598,11 +663,13 @@
     const toastEl = document.getElementById("toast");
 
     const RECENT_SEARCHES_KEY = "tiktok_content_recent_searches";
+    const POSTED_IDS_KEY = "tiktok_content_posted_ids";
     const MAX_RECENT_SEARCHES = 10;
     const SEARCH_SAVE_DEBOUNCE_MS = 900;
 
     let allProducts = [];
     let recentSearches = loadRecentSearches();
+    let postedMap = loadPostedMap();
     let toastTimer = null;
     let saveSearchTimer = null;
     let skipBlurSave = false;
@@ -655,9 +722,50 @@
       return result;
     }
 
+    function readCookie(name) {
+      try {
+        const prefix = `${encodeURIComponent(name)}=`;
+        const parts = String(document.cookie || "").split(";");
+        for (const part of parts) {
+          const trimmed = part.trim();
+          if (trimmed.startsWith(prefix)) {
+            return decodeURIComponent(trimmed.slice(prefix.length));
+          }
+        }
+      } catch (_) {}
+      return null;
+    }
+
+    function writeCookie(name, value, maxAgeSeconds = 31536000) {
+      try {
+        document.cookie = `${encodeURIComponent(name)}=${encodeURIComponent(value)}; path=/; max-age=${maxAgeSeconds}; SameSite=Lax`;
+      } catch (_) {}
+    }
+
+    function readStorage(key) {
+      try {
+        const val = localStorage.getItem(key);
+        if (val !== null) return val;
+      } catch (_) {}
+      return readCookie(key);
+    }
+
+    function writeStorage(key, value) {
+      let savedLocal = false;
+      try {
+        localStorage.setItem(key, value);
+        savedLocal = localStorage.getItem(key) === value;
+      } catch (_) {
+        savedLocal = false;
+      }
+      if (!savedLocal) {
+        writeCookie(key, value);
+      }
+    }
+
     function loadRecentSearches() {
       try {
-        const raw = localStorage.getItem(RECENT_SEARCHES_KEY);
+        const raw = readStorage(RECENT_SEARCHES_KEY);
         if (!raw) return [];
         return normalizeRecentList(JSON.parse(raw));
       } catch (_) {
@@ -666,10 +774,80 @@
     }
 
     function persistRecentSearches() {
+      writeStorage(RECENT_SEARCHES_KEY, JSON.stringify(recentSearches));
+    }
+
+    function formatPostedTime(ts) {
+      if (typeof ts !== "number" || !Number.isFinite(ts) || ts <= 0) return "";
+      const d = new Date(ts);
+      if (Number.isNaN(d.getTime())) return "";
+      const pad = (n) => String(n).padStart(2, "0");
+      return `${pad(d.getDate())}/${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    }
+
+    function formatPostedTimeFull(ts) {
+      if (typeof ts !== "number" || !Number.isFinite(ts) || ts <= 0) return "";
+      const d = new Date(ts);
+      if (Number.isNaN(d.getTime())) return "";
+      const pad = (n) => String(n).padStart(2, "0");
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    }
+
+    function buildPostedTooltip(isPosted, checkedAt, hasProductId) {
+      if (!hasProductId) return "Thiếu SP ID";
+      if (!isPosted) return "Đánh dấu đã đăng";
+      const fullTime = formatPostedTimeFull(checkedAt);
+      return fullTime
+        ? `Đã đăng lúc ${fullTime} (bấm để bỏ đánh dấu)`
+        : "Đã đăng (bấm để bỏ đánh dấu)";
+    }
+
+    function loadPostedMap() {
       try {
-        localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(recentSearches));
+        const raw = readStorage(POSTED_IDS_KEY);
+        if (!raw) return new Map();
+        const parsed = JSON.parse(raw);
+        const map = new Map();
+        if (Array.isArray(parsed)) {
+          for (const rawId of parsed) {
+            const id = String(rawId || "").trim();
+            if (id) map.set(id, null);
+          }
+          return map;
+        }
+        if (parsed && typeof parsed === "object") {
+          for (const [rawId, rawTs] of Object.entries(parsed)) {
+            const id = String(rawId || "").trim();
+            if (!id) continue;
+            const ts = typeof rawTs === "number" && Number.isFinite(rawTs) ? rawTs : null;
+            map.set(id, ts);
+          }
+        }
+        return map;
       } catch (_) {
-        // Ignore storage errors (e.g. private mode or quota exceeded)
+        return new Map();
+      }
+    }
+
+    function persistPostedMap() {
+      writeStorage(POSTED_IDS_KEY, JSON.stringify(Object.fromEntries(postedMap)));
+    }
+
+    function syncPostedIdsWithProducts(products) {
+      const current = loadPostedMap();
+      const validIds = new Set(
+        products.map((item) => String(item.productId || "").trim()).filter(Boolean)
+      );
+      let changed = false;
+      for (const id of current.keys()) {
+        if (!validIds.has(id)) {
+          current.delete(id);
+          changed = true;
+        }
+      }
+      postedMap = current;
+      if (changed) {
+        persistPostedMap();
       }
     }
 
@@ -878,16 +1056,39 @@
                 <span>${escapeHtml(updateAtText)}</span>
               </span>`
             : "";
+          const productId = String(item.productId || "").trim();
+          const hasProductId = productId.length > 0;
+          const isPosted = hasProductId && postedMap.has(productId);
+          const checkedAt = isPosted ? postedMap.get(productId) : null;
+          const postedTimeText = isPosted ? formatPostedTime(checkedAt) : "";
+          const postedTooltip = buildPostedTooltip(isPosted, checkedAt, hasProductId);
           return `
             <article class="card">
               <div class="card-head">
                 <div class="product-meta">
                   <div class="meta-top">
-                    <span class="id-badge">${escapeHtml(item.productId || "N/A")}</span>
+                    <span class="id-badge">${escapeHtml(productId || "N/A")}</span>
                     ${updateAtHtml}
                   </div>
                   <div class="product-name">${escapeHtml(item.productName || "(Chưa có tên)")}</div>
                 </div>
+                <label
+                  class="posted-toggle${isPosted ? " checked" : ""}${hasProductId ? "" : " disabled"}"
+                  title="${escapeHtml(postedTooltip)}"
+                >
+                  <span class="posted-main">
+                    <input
+                      class="posted-checkbox"
+                      type="checkbox"
+                      data-idx="${idx}"
+                      aria-label="Đã đăng ${escapeHtml(productId || "sản phẩm")}"
+                      ${isPosted ? "checked" : ""}
+                      ${hasProductId ? "" : "disabled"}
+                    />
+                    <span class="posted-label">Đã đăng</span>
+                  </span>
+                  <span class="posted-time">${escapeHtml(postedTimeText)}</span>
+                </label>
               </div>
 
               <div class="title-box">
@@ -912,6 +1113,35 @@
           `;
         })
         .join("");
+
+      listEl.querySelectorAll(".posted-checkbox").forEach((checkbox) => {
+        checkbox.addEventListener("change", () => {
+          const item = filtered[Number(checkbox.dataset.idx)];
+          const productId = String((item && item.productId) || "").trim();
+          if (!productId) {
+            checkbox.checked = false;
+            return;
+          }
+          let checkedAt = null;
+          if (checkbox.checked) {
+            checkedAt = Date.now();
+            postedMap.set(productId, checkedAt);
+          } else {
+            postedMap.delete(productId);
+          }
+          persistPostedMap();
+
+          const toggleEl = checkbox.closest(".posted-toggle");
+          if (toggleEl) {
+            toggleEl.classList.toggle("checked", checkbox.checked);
+            toggleEl.title = buildPostedTooltip(checkbox.checked, checkedAt, true);
+            const timeEl = toggleEl.querySelector(".posted-time");
+            if (timeEl) {
+              timeEl.textContent = checkbox.checked ? formatPostedTime(checkedAt) : "";
+            }
+          }
+        });
+      });
 
       const buttons = listEl.querySelectorAll(".btn-copy");
       buttons.forEach((btn) => {
@@ -1042,6 +1272,7 @@
           }))
           .sort(compareByUpdateAtDesc);
 
+        syncPostedIdsWithProducts(allProducts);
         renderProducts();
       } catch (err) {
         renderNotice(
@@ -1113,6 +1344,9 @@
       if (e.key === RECENT_SEARCHES_KEY) {
         recentSearches = loadRecentSearches();
         renderRecentSearches();
+      } else if (e.key === POSTED_IDS_KEY) {
+        postedMap = loadPostedMap();
+        renderProducts();
       }
     });
 
