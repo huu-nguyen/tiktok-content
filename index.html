@@ -200,6 +200,109 @@
       display: flex;
     }
 
+    /* Recent Searches */
+    .recent-searches {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .recent-searches[hidden] {
+      display: none;
+    }
+
+    .recent-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 0 2px;
+    }
+
+    .recent-title {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+    }
+
+    .recent-clear-all {
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 12px;
+      font-weight: 500;
+      padding: 2px 4px;
+      cursor: pointer;
+      border-radius: 6px;
+      transition: color 0.15s ease;
+    }
+
+    .recent-clear-all:hover {
+      color: var(--text);
+    }
+
+    .recent-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .recent-chip {
+      display: inline-flex;
+      align-items: center;
+      max-width: 100%;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      overflow: hidden;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+
+    .recent-chip.active {
+      background: rgba(37, 244, 238, 0.1);
+      border-color: rgba(37, 244, 238, 0.42);
+    }
+
+    .recent-term {
+      border: none;
+      background: transparent;
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1.2;
+      padding: 6px 6px 6px 11px;
+      max-width: 190px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+
+    .recent-chip.active .recent-term {
+      color: var(--cyan);
+    }
+
+    .recent-remove {
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 12px;
+      line-height: 1;
+      padding: 6px 9px 6px 4px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: color 0.15s ease;
+    }
+
+    .recent-remove:hover,
+    .recent-remove:active {
+      color: var(--accent);
+    }
+
     /* Banner / Status */
     .content {
       padding: 12px 14px;
@@ -468,6 +571,7 @@
     </header>
 
     <main class="content">
+      <section id="recentSearches" class="recent-searches" aria-label="Tìm kiếm gần đây" hidden></section>
       <div id="statusBox"></div>
       <div id="productList" class="list"></div>
     </main>
@@ -484,6 +588,7 @@
     const GAS_WEB_APP_URL = "https://script.google.com/macros/s/AKfycbxVZRRdAgEcMB9t527Jb99LebaUMVruR8Rsm_GhPoMspIAWy4PMpJHtb2JtTt_ONUFs/exec";
 
     const listEl = document.getElementById("productList");
+    const recentSearchesEl = document.getElementById("recentSearches");
     const statusBoxEl = document.getElementById("statusBox");
     const countPillEl = document.getElementById("countPill");
     const btnRefreshEl = document.getElementById("btnRefresh");
@@ -492,8 +597,25 @@
     const btnClearSearchEl = document.getElementById("btnClearSearch");
     const toastEl = document.getElementById("toast");
 
+    const RECENT_SEARCHES_KEY = "tiktok_content_recent_searches";
+    const MAX_RECENT_SEARCHES = 10;
+    const SEARCH_SAVE_DEBOUNCE_MS = 900;
+
     let allProducts = [];
+    let recentSearches = loadRecentSearches();
     let toastTimer = null;
+    let saveSearchTimer = null;
+    let skipBlurSave = false;
+    let skipBlurTimer = null;
+
+    function markSkipBlurSave() {
+      skipBlurSave = true;
+      if (skipBlurTimer) clearTimeout(skipBlurTimer);
+      skipBlurTimer = setTimeout(() => {
+        skipBlurSave = false;
+        skipBlurTimer = null;
+      }, 400);
+    }
 
     function isPlaceholderUrl(url) {
       return !url || url.includes("YOUR_DEPLOYMENT_ID");
@@ -515,6 +637,160 @@
         .replace(/>/g, "&gt;")
         .replace(/"/g, "&quot;")
         .replace(/'/g, "&#39;");
+    }
+
+    function normalizeRecentList(items) {
+      if (!Array.isArray(items)) return [];
+      const seen = new Set();
+      const result = [];
+      for (const raw of items) {
+        const term = String(raw || "").trim();
+        if (!term) continue;
+        const key = term.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        result.push(term);
+        if (result.length >= MAX_RECENT_SEARCHES) break;
+      }
+      return result;
+    }
+
+    function loadRecentSearches() {
+      try {
+        const raw = localStorage.getItem(RECENT_SEARCHES_KEY);
+        if (!raw) return [];
+        return normalizeRecentList(JSON.parse(raw));
+      } catch (_) {
+        return [];
+      }
+    }
+
+    function persistRecentSearches() {
+      try {
+        localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(recentSearches));
+      } catch (_) {
+        // Ignore storage errors (e.g. private mode or quota exceeded)
+      }
+    }
+
+    function clearPendingSaveSearch() {
+      if (saveSearchTimer) {
+        clearTimeout(saveSearchTimer);
+        saveSearchTimer = null;
+      }
+    }
+
+    function saveRecentSearch(rawTerm) {
+      clearPendingSaveSearch();
+      const term = String(rawTerm || "").trim();
+      if (!term) return;
+      const key = term.toLowerCase();
+      recentSearches = [
+        term,
+        ...recentSearches.filter((item) => item.toLowerCase() !== key),
+      ].slice(0, MAX_RECENT_SEARCHES);
+      persistRecentSearches();
+      renderRecentSearches();
+    }
+
+    function scheduleSaveRecentSearch(rawTerm) {
+      clearPendingSaveSearch();
+      const term = String(rawTerm || "").trim();
+      if (!term) return;
+      saveSearchTimer = setTimeout(() => {
+        saveSearchTimer = null;
+        saveRecentSearch(searchInputEl.value);
+      }, SEARCH_SAVE_DEBOUNCE_MS);
+    }
+
+    function removeRecentSearch(idx) {
+      if (idx < 0 || idx >= recentSearches.length) return;
+      recentSearches.splice(idx, 1);
+      persistRecentSearches();
+      renderRecentSearches();
+    }
+
+    function clearAllRecentSearches() {
+      recentSearches = [];
+      persistRecentSearches();
+      renderRecentSearches();
+    }
+
+    function applySearchTerm(term) {
+      searchInputEl.value = term;
+      btnClearSearchEl.classList.toggle("visible", term.length > 0);
+      saveRecentSearch(term);
+      renderProducts();
+    }
+
+    function renderRecentSearches() {
+      if (!recentSearches.length) {
+        recentSearchesEl.hidden = true;
+        recentSearchesEl.innerHTML = "";
+        return;
+      }
+
+      const activeQuery = searchInputEl.value.trim().toLowerCase();
+      recentSearchesEl.hidden = false;
+      recentSearchesEl.innerHTML = `
+        <div class="recent-header">
+          <span class="recent-title">Tìm kiếm gần đây</span>
+          ${recentSearches.length > 1
+            ? '<button id="btnClearAllRecent" class="recent-clear-all" type="button">Xóa tất cả</button>'
+            : ""
+          }
+        </div>
+        <div class="recent-list">
+          ${recentSearches
+            .map((term, idx) => {
+              const isActive = activeQuery && term.toLowerCase() === activeQuery;
+              return `
+                <div class="recent-chip${isActive ? " active" : ""}">
+                  <button
+                    class="recent-term"
+                    type="button"
+                    data-idx="${idx}"
+                    title="${escapeHtml(term)}"
+                  >${escapeHtml(term)}</button>
+                  <button
+                    class="recent-remove"
+                    type="button"
+                    data-remove-idx="${idx}"
+                    aria-label="Xóa ${escapeHtml(term)}"
+                  >✕</button>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+      `;
+
+      const clearAllBtn = document.getElementById("btnClearAllRecent");
+      if (clearAllBtn) {
+        clearAllBtn.addEventListener("pointerdown", markSkipBlurSave);
+        clearAllBtn.addEventListener("click", clearAllRecentSearches);
+      }
+
+      recentSearchesEl.querySelectorAll(".recent-term").forEach((btn) => {
+        btn.addEventListener("pointerdown", markSkipBlurSave);
+        btn.addEventListener("click", () => {
+          const term = recentSearches[Number(btn.dataset.idx)];
+          if (term !== undefined) {
+            applySearchTerm(term);
+          }
+        });
+      });
+
+      recentSearchesEl.querySelectorAll(".recent-remove").forEach((btn) => {
+        btn.addEventListener("pointerdown", markSkipBlurSave);
+        btn.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+        });
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          removeRecentSearch(Number(btn.dataset.removeIdx));
+        });
+      });
     }
 
     async function copyToClipboard(text) {
@@ -656,6 +932,10 @@
             return;
           }
 
+          if (searchInputEl.value.trim()) {
+            saveRecentSearch(searchInputEl.value);
+          }
+
           const labelEl = btn.querySelector("span");
           const oldText = labelEl.textContent;
           btn.classList.add("copied");
@@ -786,16 +1066,57 @@
 
     searchInputEl.addEventListener("input", () => {
       btnClearSearchEl.classList.toggle("visible", searchInputEl.value.length > 0);
+      renderRecentSearches();
       renderProducts();
+      if (searchInputEl.value.trim()) {
+        scheduleSaveRecentSearch(searchInputEl.value);
+      } else {
+        clearPendingSaveSearch();
+      }
+    });
+
+    searchInputEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        if (searchInputEl.value.trim()) {
+          saveRecentSearch(searchInputEl.value);
+        }
+        searchInputEl.blur();
+      }
+    });
+
+    searchInputEl.addEventListener("blur", () => {
+      if (skipBlurSave) {
+        skipBlurSave = false;
+        return;
+      }
+      if (searchInputEl.value.trim()) {
+        saveRecentSearch(searchInputEl.value);
+      }
+    });
+
+    btnClearSearchEl.addEventListener("pointerdown", markSkipBlurSave);
+
+    btnClearSearchEl.addEventListener("mousedown", (e) => {
+      e.preventDefault();
     });
 
     btnClearSearchEl.addEventListener("click", () => {
+      clearPendingSaveSearch();
       searchInputEl.value = "";
       btnClearSearchEl.classList.remove("visible");
+      renderRecentSearches();
       renderProducts();
       searchInputEl.focus();
     });
 
+    window.addEventListener("storage", (e) => {
+      if (e.key === RECENT_SEARCHES_KEY) {
+        recentSearches = loadRecentSearches();
+        renderRecentSearches();
+      }
+    });
+
+    renderRecentSearches();
     fetchProducts();
   </script>
 </body>
